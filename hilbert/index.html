@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hilbert Sphere · Bloch Sphere Viewer · Quantum Spatial Mapping</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b0d17;color:#e6e6f0;font-family:system-ui,sans-serif;overflow:hidden}
+  canvas{display:block;width:100%;height:100%;cursor:grab;touch-action:none}
+  canvas:active{cursor:grabbing}
+  #ui{position:fixed;left:16px;top:16px;background:rgba(20,22,40,.88);padding:12px 14px;border-radius:10px;width:300px;max-width:calc(100vw - 60px);font-size:12.5px;max-height:calc(100vh - 32px);overflow:auto;box-sizing:border-box}
+  #ui h1{font-size:16px;margin:0 0 4px}
+  #ui .sub{color:#b8bdd8;font-size:12px;margin:0 0 6px;line-height:1.35}
+  #ui label{display:block;margin-top:5px}
+  #ui input[type=range]{width:100%;margin:2px 0 0}
+  #ui a{color:#9fa8ff}
+  #ui fieldset{border:1px solid rgba(159,168,255,.25);border-radius:8px;margin:6px 0 0;padding:2px 8px 6px}
+  #ui legend{font-size:12px;padding:0 4px}
+  .actual{color:#6fe3ff}.presumed{color:#ffb35c}
+  #ui button{background:none;border:1px solid #9fa8ff;color:#e6e6f0;border-radius:6px;font:inherit;padding:4px 8px;cursor:pointer;margin:6px 4px 0 0}
+  #ui button.primary{background:#3a3f7a}
+  #readout{margin-top:8px;font-family:ui-monospace,Menlo,monospace;font-size:12px;line-height:1.45;white-space:pre-wrap}
+  #compareOut{margin-top:6px;font-size:12px;line-height:1.4;color:#f3e3c0}
+  #uiToggle{display:none;background:none;border:1px solid #9fa8ff;color:#e6e6f0;border-radius:6px;font:inherit;padding:2px 8px;cursor:pointer}
+  @media (max-width:700px){
+    #ui{left:8px;right:8px;top:auto;bottom:8px;width:auto;max-width:none;padding:6px 8px;font-size:12px;max-height:46vh}
+    #ui h1{font-size:13px;margin:0 0 2px;display:inline}
+    #uiToggle{display:inline-block;margin-right:6px}
+    #ui.collapsed #uiBody{display:none}
+  }
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="Bloch sphere. Drag to spin."></canvas>
+<div id="ui">
+  <button id="uiToggle" type="button" aria-controls="uiBody" aria-expanded="true">Controls ▾</button>
+  <h1>Hilbert Sphere</h1>
+  <div id="uiBody">
+  <p class="sub">“Hilbert sphere” is the nickname. The drawing is the <b>Bloch sphere</b>: the pure states of one qubit. North pole |0⟩, south pole |1⟩, equator an equal mix of the two. Drag to spin it.</p>
+  <fieldset>
+    <legend class="actual">Actual qubit (solid arrow)</legend>
+    <label>θ (from |0⟩): <span id="tv">60°</span>
+      <input id="theta" type="range" min="0" max="180" step="1" value="60"></label>
+    <label>φ (around the equator): <span id="pv">40°</span>
+      <input id="phi" type="range" min="0" max="360" step="1" value="40"></label>
+    <div>
+      <button type="button" data-preset="0,0">|0⟩</button>
+      <button type="button" data-preset="180,0">|1⟩</button>
+      <button type="button" data-preset="90,0">|+⟩</button>
+      <button type="button" data-preset="90,90">|+i⟩</button>
+    </div>
+  </fieldset>
+  <fieldset>
+    <legend class="presumed">Presumed qubit (dashed marker)</legend>
+    <label>Presumed θ: <span id="ptv">110°</span>
+      <input id="ptheta" type="range" min="0" max="180" step="1" value="110"></label>
+    <label>Presumed φ: <span id="ppv">200°</span>
+      <input id="pphi" type="range" min="0" max="360" step="1" value="200"></label>
+    <div><button type="button" id="guess">New guess</button></div>
+  </fieldset>
+  <div>
+    <button type="button" id="compare" class="primary" aria-pressed="false">Reveal: compare presumed and actual</button>
+    <button type="button" id="resetView">Reset view</button>
+  </div>
+  <label><input id="auto" type="checkbox"> Auto-rotate</label>
+  <label><input id="sound" type="checkbox"> Sound (quiet tones follow the qubit)</label>
+  <div id="readout"></div>
+  <div id="compareOut" hidden></div>
+  <p class="sub" style="margin-top:8px">A picture for talking about qubits. Hilbert space, the Bloch sphere, and ordinary physical space are not the same thing. Not a time machine, and not a new physics claim.</p>
+  <div><a href="/">← Quantum Spatial</a></div>
+  </div>
+</div>
+<script>
+(function(){
+  const ui=document.getElementById('ui'),btn=document.getElementById('uiToggle');
+  function set(c){ui.classList.toggle('collapsed',c);btn.textContent=c?'Controls ▸':'Controls ▾';btn.setAttribute('aria-expanded',String(!c));}
+  btn.addEventListener('click',()=>set(!ui.classList.contains('collapsed')));
+  set(window.matchMedia('(max-width:700px)').matches);
+})();
+</script>
+<script>
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+const $=id=>document.getElementById(id);
+const theta=$('theta'),phi=$('phi'),ptheta=$('ptheta'),pphi=$('pphi');
+const auto=$('auto'),sound=$('sound'),compareBtn=$('compare');
+const D2R=Math.PI/180;
+
+// Bloch vector of a pure state |ψ⟩ = cos(θ/2)|0⟩ + e^{iφ} sin(θ/2)|1⟩
+function bloch(th,ph){th*=D2R;ph*=D2R;return [Math.sin(th)*Math.cos(ph),Math.sin(th)*Math.sin(ph),Math.cos(th)];}
+const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+
+// ---- Sound: generated tones, off by default. AudioContext is created only when
+// the Sound box is ticked. Notes come from C minor, kept quiet.
+const soundLayer=(()=>{
+  const MASTER=0.14,FADE=0.6;
+  const SCALE=[130.81,146.83,155.56,174.61,196.00,207.65,233.08,261.63,293.66,311.13,349.23,392.00,415.30,466.16,523.25];
+  let ac=null,master=null,voices=null,on=false,chime=null;
+  function voice(type,freq,level,cutoff){
+    const o=ac.createOscillator();o.type=type;o.frequency.value=freq;
+    const g=ac.createGain();g.gain.value=level;
+    const f=ac.createBiquadFilter();f.type='lowpass';f.frequency.value=cutoff;f.Q.value=0.5;
+    const pan=ac.createStereoPanner?ac.createStereoPanner():null;
+    o.connect(f);f.connect(g);
+    if(pan){g.connect(pan);pan.connect(master);}else g.connect(master);
+    o.start();
+    return {o,g,pan,note:-1};
+  }
+  function build(){
+    const AC=window.AudioContext||window.webkitAudioContext;
+    if(!AC)return false;
+    ac=new AC();
+    master=ac.createGain();master.gain.value=0;
+    const lp=ac.createBiquadFilter();lp.type='lowpass';lp.frequency.value=1800;lp.Q.value=0.4;
+    master.connect(lp);lp.connect(ac.destination);
+    voices={drone:voice('sine',65.41,0.5,400),theta:voice('triangle',SCALE[7],0.22,900),phi:voice('sine',SCALE[4],0.22,1100)};
+    const lfo=ac.createOscillator(),lg=ac.createGain();
+    lfo.frequency.value=0.15;lg.gain.value=0.6;
+    lfo.connect(lg);lg.connect(voices.drone.o.frequency);lfo.start();
+    window.__audioContexts=(window.__audioContexts||0)+1;
+    return true;
+  }
+  function setNote(v,idx,glide){
+    idx=Math.max(0,Math.min(SCALE.length-1,idx));
+    if(idx===v.note)return;
+    v.note=idx;v.o.frequency.setTargetAtTime(SCALE[idx],ac.currentTime,glide);
+  }
+  function fade(to){const t=ac.currentTime,g=master.gain;g.cancelScheduledValues(t);g.setTargetAtTime(to,t,FADE/3);}
+  sound.addEventListener('change',()=>{
+    if(sound.checked){
+      if(!ac&&!build()){sound.checked=false;return;}
+      on=true;if(ac.state==='suspended')ac.resume().catch(()=>{});fade(MASTER);
+    }else if(ac){on=false;fade(0);}
+  });
+  // theta: |0⟩ (north) is the highest note, |1⟩ (south) the lowest.
+  // phi: sweeps through the scale around the equator. Pan follows the arrow's screen x.
+  function update(th,ph,screenX){
+    if(!ac||!on)return;
+    setNote(voices.theta,Math.round((1-th/180)*14),0.08);
+    setNote(voices.phi,Math.round((ph%360)/360*10),0.1);
+    if(voices.theta.pan){
+      const pan=Math.max(-1,Math.min(1,screenX));
+      voices.theta.pan.pan.setTargetAtTime(pan*0.7,ac.currentTime,0.15);
+      voices.phi.pan.pan.setTargetAtTime(-pan*0.4,ac.currentTime,0.2);
+    }
+  }
+  // Soft two-note chime on reveal; the second note is lower the farther apart the two qubits are.
+  function reveal(angleDeg){
+    if(!ac||!on)return;
+    const t=ac.currentTime;
+    [14,Math.round((1-angleDeg/180)*12)].forEach((idx,k)=>{
+      const o=ac.createOscillator(),g=ac.createGain();
+      o.type='sine';o.frequency.value=SCALE[idx];
+      const s=t+k*0.28;
+      g.gain.setValueAtTime(0,s);g.gain.linearRampToValueAtTime(0.25,s+0.03);g.gain.exponentialRampToValueAtTime(0.001,s+1.1);
+      o.connect(g);g.connect(master);o.start(s);o.stop(s+1.2);
+    });
+  }
+  return {update,reveal,state:()=>({created:!!ac,on,ctxState:ac?ac.state:null})};
+})();
+
+let W,H,dpr;
+function resize(){dpr=window.devicePixelRatio||1;W=innerWidth;H=innerHeight;cv.width=W*dpr;cv.height=H*dpr;ctx.setTransform(dpr,0,0,dpr,0,0);}
+addEventListener('resize',resize);resize();
+
+// View: yaw around the vertical (z) axis, pitch tilts the view.
+const YAW0=-0.6,PITCH0=0.32;
+let yaw=YAW0,pitch=PITCH0,drag=null,compared=false;
+cv.addEventListener('pointerdown',e=>{drag=[e.clientX,e.clientY];cv.setPointerCapture(e.pointerId);});
+cv.addEventListener('pointermove',e=>{
+  if(!drag)return;
+  yaw+=(e.clientX-drag[0])*0.01;
+  pitch+=(e.clientY-drag[1])*0.01;
+  pitch=Math.max(-1.45,Math.min(1.45,pitch));
+  drag=[e.clientX,e.clientY];
+});
+cv.addEventListener('pointerup',()=>drag=null);
+cv.addEventListener('pointercancel',()=>drag=null);
+$('resetView').addEventListener('click',()=>{yaw=YAW0;pitch=PITCH0;});
+compareBtn.addEventListener('click',()=>{
+  compared=!compared;
+  compareBtn.setAttribute('aria-pressed',String(compared));
+  compareBtn.textContent=compared?'Hide comparison':'Reveal: compare presumed and actual';
+  if(compared){const a=bloch(+theta.value,+phi.value),p=bloch(+ptheta.value,+pphi.value);soundLayer.reveal(Math.acos(Math.max(-1,Math.min(1,dot(a,p))))/D2R);}
+  updateReadout();
+});
+$('guess').addEventListener('click',()=>{
+  ptheta.value=Math.round(15+Math.random()*150);pphi.value=Math.round(Math.random()*359);
+  compared=false;compareBtn.setAttribute('aria-pressed','false');compareBtn.textContent='Reveal: compare presumed and actual';
+  syncLabels();updateReadout();
+});
+document.querySelectorAll('[data-preset]').forEach(b=>b.addEventListener('click',()=>{
+  const [t,p]=b.dataset.preset.split(',');theta.value=t;phi.value=p;syncLabels();updateReadout();
+}));
+[theta,phi,ptheta,pphi].forEach(s=>s.addEventListener('input',()=>{syncLabels();updateReadout();}));
+
+function fmt(n,d=1){return n.toFixed(d);}
+function syncLabels(){
+  $('tv').textContent=theta.value+'°';$('pv').textContent=phi.value+'°';
+  $('ptv').textContent=ptheta.value+'°';$('ppv').textContent=pphi.value+'°';
+}
+function stateText(th,ph){
+  const t=th*D2R,p0=Math.cos(t/2)**2,p1=Math.sin(t/2)**2;
+  return {p0,p1,line:'cos('+(th/2).toFixed(0)+'°)|0⟩ + e^(i'+ph+'°) sin('+(th/2).toFixed(0)+'°)|1⟩'};
+}
+function updateReadout(){
+  const th=+theta.value,ph=+phi.value,pth=+ptheta.value,pph=+pphi.value;
+  const a=stateText(th,ph),p=stateText(pth,pph);
+  const va=bloch(th,ph),vp=bloch(pth,pph);
+  $('readout').innerHTML=
+    '<span class="actual">Actual</span>  θ '+th+'°  φ '+ph+'°\n'+
+    '|ψ⟩ = '+a.line+'\n'+
+    'P(0) '+fmt(a.p0*100)+'%   P(1) '+fmt(a.p1*100)+'%\n'+
+    'vector ('+va.map(v=>fmt(v,2)).join(', ')+')\n'+
+    '<span class="presumed">Presumed</span>  θ '+pth+'°  φ '+pph+'°\n'+
+    'P(0) '+fmt(p.p0*100)+'%   P(1) '+fmt(p.p1*100)+'%';
+  const out=$('compareOut');
+  out.hidden=!compared;
+  if(compared){
+    const c=Math.max(-1,Math.min(1,dot(va,vp)));
+    const ang=Math.acos(c)/D2R;
+    const overlap=(1+c)/2;
+    let words=ang<1?'The guess landed on the actual qubit.':ang<30?'The presumed qubit is close to the actual one.':ang<120?'The presumed qubit is some way off.':'The presumed qubit is nearly opposite the actual one.';
+    out.textContent='Angle between presumed and actual: '+fmt(ang)+'° on the Bloch sphere. '+
+      'Chance the presumed state would pass a test for the actual state: '+fmt(overlap*100)+'%. '+words;
+  }
+}
+syncLabels();updateReadout();
+
+// Camera: rotate world around z by yaw, then tilt by pitch about the screen-horizontal axis.
+function view(p){
+  const cy=Math.cos(yaw),sy=Math.sin(yaw);
+  const x1=p[0]*cy-p[1]*sy, y1=p[0]*sy+p[1]*cy, z1=p[2];
+  const cp=Math.cos(pitch),sp=Math.sin(pitch);
+  // pitch rotates the y-z plane; depth grows toward the viewer along -y after tilt? 
+  const y2=y1*cp-z1*sp, z2=y1*sp+z1*cp;
+  return {x:x1,y:z2,d:-y2}; // screen: x right, y up; d>0 is nearer the viewer
+}
+let layout={cx:0,cy:0,R:1};
+function project(p){
+  const v=view(p),f=1+v.d*0.08;
+  return {x:layout.cx+v.x*layout.R*f,y:layout.cy-v.y*layout.R*f,d:v.d};
+}
+function computeLayout(){
+  const ui=$('ui').getBoundingClientRect();
+  let left=0,top=0,right=W,bottom=H;
+  if(W<=700){bottom=Math.min(bottom,ui.top-4);}
+  else{left=Math.min(ui.right+8,W*0.6);}
+  layout.cx=(left+right)/2;layout.cy=(top+bottom)/2;
+  layout.R=Math.max(40,Math.min(right-left,bottom-top)*0.36);
+}
+
+function strokeCurve(pts,frontStyle,backStyle,width){
+  for(let i=1;i<pts.length;i++){
+    const a=project(pts[i-1]),b=project(pts[i]);
+    const front=(a.d+b.d)/2>=0;
+    ctx.strokeStyle=front?frontStyle:backStyle;ctx.lineWidth=front?width:width*0.7;
+    ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke();
+  }
+}
+function circlePts(fn,n=96){const a=[];for(let i=0;i<=n;i++)a.push(fn(i/n*2*Math.PI));return a;}
+
+function arrow(from,to,color,dashed,width){
+  const dx=to.x-from.x,dy=to.y-from.y,len=Math.hypot(dx,dy);
+  ctx.save();
+  ctx.strokeStyle=color;ctx.fillStyle=color;ctx.lineWidth=width;ctx.lineCap='round';
+  if(dashed)ctx.setLineDash([6,5]);
+  ctx.beginPath();ctx.moveTo(from.x,from.y);ctx.lineTo(to.x,to.y);ctx.stroke();
+  ctx.setLineDash([]);
+  if(len>8){
+    const ux=dx/len,uy=dy/len,h=12,w=6;
+    ctx.beginPath();ctx.moveTo(to.x,to.y);
+    ctx.lineTo(to.x-ux*h-uy*w,to.y-uy*h+ux*w);
+    ctx.lineTo(to.x-ux*h+uy*w,to.y-uy*h-ux*w);
+    ctx.closePath();ctx.fill();
+  }
+  ctx.restore();
+}
+function outward(p,k){
+  const dx=p.x-layout.cx,dy=p.y-layout.cy,l=Math.hypot(dx,dy);
+  if(l<4)return [0,-k];
+  return [dx/l*k*1.4,dy/l*k];
+}
+function label(text,p,color,dx=0,dy=0){
+  ctx.fillStyle=color;ctx.font='13px ui-monospace,Menlo,monospace';ctx.textAlign='center';ctx.textBaseline='middle';
+  ctx.fillText(text,p.x+dx,p.y+dy);
+}
+
+let last=performance.now();
+function frame(now){
+  const dt=Math.min(0.1,(now-last)/1000);last=now;
+  if(auto.checked&&!drag)yaw+=dt*0.35;
+  computeLayout();
+  const R=layout.R;
+  ctx.fillStyle='#0b0d17';ctx.fillRect(0,0,W,H);
+
+  // sphere body
+  const g=ctx.createRadialGradient(layout.cx-R*0.3,layout.cy-R*0.35,R*0.1,layout.cx,layout.cy,R*1.05);
+  g.addColorStop(0,'rgba(70,80,150,.28)');g.addColorStop(1,'rgba(20,24,50,.55)');
+  ctx.fillStyle=g;ctx.beginPath();ctx.arc(layout.cx,layout.cy,R,0,Math.PI*2);ctx.fill();
+  ctx.strokeStyle='rgba(170,175,230,.55)';ctx.lineWidth=1.2;ctx.stroke();
+
+  // parallels and meridians
+  for(const deg of [30,60,90,120,150]){
+    const t=deg*D2R,r=Math.sin(t),z=Math.cos(t);
+    const eq=deg===90;
+    strokeCurve(circlePts(a=>[r*Math.cos(a),r*Math.sin(a),z]),
+      eq?'rgba(150,220,255,.75)':'rgba(140,145,220,.38)',
+      eq?'rgba(150,220,255,.22)':'rgba(140,145,220,.12)',eq?1.6:1);
+  }
+  for(let k=0;k<6;k++){
+    const ph=k*Math.PI/6;
+    strokeCurve(circlePts(a=>[Math.sin(a)*Math.cos(ph),Math.sin(a)*Math.sin(ph),Math.cos(a)]),
+      'rgba(140,145,220,.32)','rgba(140,145,220,.1)',1);
+  }
+
+  // axes
+  const axes=[
+    [[0,0,-1.25],[0,0,1.25]],
+    [[-1.2,0,0],[1.2,0,0]],
+    [[0,-1.2,0],[0,1.2,0]],
+  ];
+  ctx.strokeStyle='rgba(200,205,240,.45)';ctx.lineWidth=1;
+  for(const [a,b] of axes){const A=project(a),B=project(b);ctx.beginPath();ctx.moveTo(A.x,A.y);ctx.lineTo(B.x,B.y);ctx.stroke();}
+  label('|0⟩',project([0,0,1.38]),'#e6e6f0');
+  label('|1⟩',project([0,0,-1.38]),'#e6e6f0');
+  label('|+⟩',project([1.36,0,0]),'#c9cdf0');
+  label('|−⟩',project([-1.36,0,0]),'#c9cdf0');
+  label('|+i⟩',project([0,1.36,0]),'#c9cdf0');
+  label('|−i⟩',project([0,-1.36,0]),'#c9cdf0');
+
+  const va=bloch(+theta.value,+phi.value),vp=bloch(+ptheta.value,+pphi.value);
+  const O=project([0,0,0]);
+  const A=project(va),P=project(vp);
+
+  // comparison arc along the great circle between the two vectors
+  if(compared){
+    const c=Math.max(-1,Math.min(1,dot(va,vp))),om=Math.acos(c);
+    const pts=[];
+    if(om>1e-4){
+      const s=Math.sin(om);
+      for(let i=0;i<=48;i++){
+        const t=i/48,w1=Math.sin((1-t)*om)/s,w2=Math.sin(t*om)/s;
+        pts.push([0,1,2].map(k=>(va[k]*w1+vp[k]*w2)*1.02));
+      }
+    }
+    ctx.strokeStyle='#ffe08a';ctx.lineWidth=2.5;ctx.setLineDash([]);
+    ctx.beginPath();pts.forEach((p,i)=>{const q=project(p);i?ctx.lineTo(q.x,q.y):ctx.moveTo(q.x,q.y);});ctx.stroke();
+    if(pts.length){
+      const m=project(pts[24]);
+      label(Math.acos(c)/D2R<0.05?'same spot':(Math.acos(c)/D2R).toFixed(1)+'°',m,'#ffe08a',0,-12);
+    }
+  }
+
+  // presumed first if behind, so the nearer marker sits on top
+  const drawPresumed=()=>{
+    arrow(O,P,'rgba(255,179,92,'+(P.d<0?0.55:0.95)+')',true,2);
+    ctx.save();
+    ctx.strokeStyle='#ffb35c';ctx.lineWidth=2;ctx.setLineDash([3,3]);
+    ctx.beginPath();ctx.arc(P.x,P.y,9,0,Math.PI*2);ctx.stroke();
+    ctx.restore();
+    {const o=outward(P,20);label('presumed',P,'#ffb35c',o[0],o[1]);}
+  };
+  const drawActual=()=>{
+    arrow(O,A,'rgba(111,227,255,'+(A.d<0?0.6:1)+')',false,3);
+    ctx.fillStyle='#6fe3ff';ctx.beginPath();ctx.arc(A.x,A.y,5,0,Math.PI*2);ctx.fill();
+    {const o=outward(A,20);label('actual',A,'#6fe3ff',o[0],o[1]);}
+  };
+  if(P.d<A.d){drawPresumed();drawActual();}else{drawActual();drawPresumed();}
+
+  // small caption on the canvas
+  ctx.fillStyle='rgba(200,205,240,.7)';ctx.font='12px system-ui,sans-serif';ctx.textAlign='right';ctx.textBaseline='bottom';
+  if(W>700)ctx.fillText('Bloch sphere · one qubit',W-14,H-12);
+
+  const nx=(A.x-layout.cx)/(R||1);
+  soundLayer.update(+theta.value,+phi.value,nx);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// For checking the page: current state, no side effects.
+window.hsState=()=>({yaw,pitch,theta:+theta.value,phi:+phi.value,ptheta:+ptheta.value,pphi:+pphi.value,compared,
+  actualScreen:project(bloch(+theta.value,+phi.value)),presumedScreen:project(bloch(+ptheta.value,+pphi.value)),
+  sound:soundLayer.state(),soundChecked:sound.checked,compareText:$('compareOut').hidden?null:$('compareOut').textContent,readout:$('readout').textContent});
+</script>
+</body>
+</html>
