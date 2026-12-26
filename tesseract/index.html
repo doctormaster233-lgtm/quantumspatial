@@ -36,6 +36,7 @@
   <label><input id="auto" type="checkbox" checked> Auto-rotate</label>
   <label><input id="labels" type="checkbox" checked> Show qubit labels</label>
   <label><input id="trails" type="checkbox"> Motion trails</label>
+  <label><input id="sound" type="checkbox"> Sound (tones follow the rotation)</label>
   <div style="margin-top:8px"><a href="/">← Quantum Spatial</a></div>
   </div>
 </div>
@@ -51,6 +52,92 @@
 const cv=document.getElementById('c'),ctx=cv.getContext('2d');
 const angle=document.getElementById('angle'),av=document.getElementById('av');
 const auto=document.getElementById('auto'),labels=document.getElementById('labels'),trails=document.getElementById('trails');
+const sound=document.getElementById('sound');
+// SONIC LAYER - generated tones (Web Audio API). Off by default; the AudioContext
+// is only created when the Sound checkbox is ticked (a user gesture).
+// Four soft voices, all notes from C minor (as in "Bohr Flop in C minor"):
+//   - a low C drone,
+//   - a voice whose note follows the ZW 4D rotation angle,
+//   - a voice whose note follows the 4D depth (w) of the nearest vertex,
+//   - a voice whose note follows how close the nearest vertex is in 3D depth (z).
+// Stereo position follows the horizontal position of the nearest vertex.
+// A low-pass filter keeps everything gentle; the master gain fades in and out.
+const soundLayer=(()=>{
+  const MASTER=0.16, FADE=0.6;
+  // C natural minor, low to high
+  const SCALE=[130.81,146.83,155.56,174.61,196.00,207.65,233.08,261.63,293.66,311.13,349.23,392.00,415.30,466.16,523.25];
+  let ac=null,master=null,voices=null,on=false;
+  function voice(type,freq,level,cutoff){
+    const o=ac.createOscillator();o.type=type;o.frequency.value=freq;
+    const g=ac.createGain();g.gain.value=level;
+    const f=ac.createBiquadFilter();f.type='lowpass';f.frequency.value=cutoff;f.Q.value=0.5;
+    const pan=ac.createStereoPanner?ac.createStereoPanner():null;
+    o.connect(f);f.connect(g);
+    if(pan){g.connect(pan);pan.connect(master);}else g.connect(master);
+    o.start();
+    return {o,g,pan,note:-1};
+  }
+  function build(){
+    const AC=window.AudioContext||window.webkitAudioContext;
+    if(!AC)return false;
+    ac=new AC();
+    master=ac.createGain();master.gain.value=0;
+    const lp=ac.createBiquadFilter();lp.type='lowpass';lp.frequency.value=1800;lp.Q.value=0.4;
+    master.connect(lp);lp.connect(ac.destination);
+    voices={
+      drone:voice('sine',65.41,0.55,400),
+      zw:voice('triangle',SCALE[4],0.22,900),
+      w:voice('sine',SCALE[7],0.30,1200),
+      z:voice('sine',SCALE[9],0.18,1400)
+    };
+    // very slow, shallow vibrato on the drone so it breathes rather than buzzes
+    const lfo=ac.createOscillator(),lg=ac.createGain();
+    lfo.frequency.value=0.15;lg.gain.value=0.6;
+    lfo.connect(lg);lg.connect(voices.drone.o.frequency);lfo.start();
+    return true;
+  }
+  function setNote(v,idx,glide){
+    idx=Math.max(0,Math.min(SCALE.length-1,idx));
+    if(idx===v.note)return;
+    v.note=idx;
+    v.o.frequency.setTargetAtTime(SCALE[idx],ac.currentTime,glide);
+  }
+  function fade(to){
+    const t=ac.currentTime,g=master.gain;
+    g.cancelScheduledValues(t);g.setTargetAtTime(to,t,FADE/3);
+  }
+  sound.addEventListener('change',()=>{
+    if(sound.checked){
+      if(!ac&&!build()){sound.checked=false;return;}
+      on=true;
+      if(ac.state==='suspended')ac.resume().catch(()=>{});
+      fade(MASTER);
+    }else if(ac){
+      on=false;fade(0);
+    }
+  });
+  // Called once per frame with the projected points and the current ZW angle.
+  function update(P,zwAngle){
+    if(!ac||!on)return;
+    const a=((zwAngle%(2*Math.PI))+2*Math.PI)%(2*Math.PI);
+    // ZW angle sweeps up and back down through one octave of C minor
+    const tri=a<Math.PI?a/Math.PI:2-a/Math.PI;
+    setNote(voices.zw,Math.round(tri*7),0.12);
+    let near=P[0];for(const p of P)if(p.z>near.z)near=p;
+    const ws=P.map(p=>p.w),wmin=Math.min(...ws),wmax=Math.max(...ws);
+    const wn=(near.w-wmin)/(wmax-wmin+1e-9);
+    setNote(voices.w,4+Math.round(wn*7),0.18);
+    // How close the nearest vertex comes, in absolute 3D depth (about 0.9 far .. 1.8 near).
+    const zn=Math.max(0,Math.min(1,(near.z-0.9)/0.9));
+    setNote(voices.z,7+Math.round(zn*7),0.18);
+    if(voices.zw.pan){
+      const pan=Math.max(-1,Math.min(1,(near.x-W/2)/(Math.min(W,H)*0.45)));
+      for(const k of ['zw','w','z'])voices[k].pan.pan.setTargetAtTime(pan*0.7,ac.currentTime,0.2);
+      voices.drone.pan.pan.setTargetAtTime(Math.sin(a)*0.25,ac.currentTime,0.3);
+    }
+  }
+  return {update};
+})();
 // MOTION TRAILS - INTENTIONAL DESIGN. Please do not "fix" this.
 // The disorienting, slightly nauseating / vertigo feel of the trails is deliberate.
 // It conveys how disorienting it is to perceive 4D space projected into 3D, and it
@@ -88,6 +175,7 @@ function frame(now){
   ctx.fillStyle='#0b0d17';ctx.fillRect(0,0,W,H);
   const zs=P.map(p=>p.z),zmin=Math.min(...zs),zmax=Math.max(...zs);
   const depth=z=>(z-zmin)/(zmax-zmin+1e-9);
+  soundLayer.update(P,zw);
   if(trails.checked){
     if(tick++%EVERY===0){hist.push(P.map(p=>({x:p.x,y:p.y,w:p.w,d:depth(p.z)})));if(hist.length>TRAIL)hist.shift();}
     const pts=hist.concat([P.map(p=>({x:p.x,y:p.y,w:p.w,d:depth(p.z)}))]);
